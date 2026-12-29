@@ -1,0 +1,50 @@
+# Brain MRI research
+
+Project repository: https://github.com/amirhoseinnaderali-pixel/MRI
+
+Four-class **2D MRI** classification: glioma, meningioma, pituitary, notumor.
+Research only. This does not diagnose arbitrary brain images or rule out disease.
+The <1% error target is an experimental objective, not a measured result or guarantee.
+
+## Protocol
+
+- Source: [Brain Tumor MRI Dataset](https://www.kaggle.com/datasets/masoudnickparvar/brain-tumor-mri-dataset), **Masoud Nickparvar**, pinned version **2**, 7,200 images as listed on its data card. License: [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/). Images combine Figshare, SARTAJ and Br35H; this project performs grayscale/padding/resizing, duplicate screening and the documented augmentation. No source images or private patient data are redistributed in this repository. Attribution and version are saved in each run.
+- Preserve source Training/Testing. Exclude files explicitly named `aug`, unreadable files, conflicting-label duplicate groups and development images overlapping test groups. Exact copies are deduplicated. Every exclusion is logged.
+- Group near-duplicates using pHash (including horizontal flips), threshold <=4. Validation is one fixed stratified group fold of development, seed 431. This heuristic does not establish patient independence. Optional `--patient-map` requires an `image_path,patient_id` CSV covering every included image; no patient ID is guessed from class/file names.
+- The source Testing images have already been explored in the earlier MedicalBench project. This is an exploratory benchmark, not a fresh external test. No test score is used for model selection in this run.
+- Train ImageNet-pretrained ConvNeXt-Tiny and EfficientNet-B3, one process per T4, concurrently. This uses both GPUs without distributed gradient synchronization. Save train accuracy, validation accuracy/F1 and resumable last/best checkpoints.
+- Select original, horizontal-flip averaging or equal two-model ensemble by validation macro F1 then log loss. Freeze checkpoint hashes and plan before final scoring.
+- Score **every** included test image, coverage 100%, under clean, low/high contrast, blur, JPEG compression, lower resolution, fixed noise and rotation. No confidence-based omission inflates accuracy. Synthetic variants are not independent test samples or evidence of cross-hospital generalization.
+- Report accuracy, errors, macro F1, confusion matrices, per-class sensitivity/specificity and exact 95% binomial intervals. Intervals assume independent samples, which is not established without patient identifiers. Report both observed <1% error and whether its upper confidence bound is <1%.
+
+## Run
+
+`BrainMRI_Kaggle.ipynb` is self-contained and writes the reviewed source to `/kaggle/working/brain_mri.py`. Set GPU T4 x2 and internet on. Outputs are saved under the working directory. Do not mix previous smoke checkpoints into real model selection.
+
+Manual commands:
+
+```bash
+python brain_mri.py prepare --root DATA --out prepared
+CUDA_VISIBLE_DEVICES=0 python brain_mri.py train --root DATA --out runs/convnext --model convnext_tiny.fb_in22k_ft_in1k
+CUDA_VISIBLE_DEVICES=1 python brain_mri.py train --root DATA --out runs/efficientnet --model efficientnet_b3.ra2_in1k --seed 733
+python brain_mri.py select --root DATA --checkpoints runs/convnext/best.pt runs/efficientnet/best.pt
+python brain_mri.py test --root DATA
+```
+
+Resume a model with the original arguments plus `--resume runs/convnext/last.pt`. Epoch-wise seeding is repeated; exact cross-hardware reproducibility is not guaranteed. Test output paths cannot be overwritten. A failed test needs a separately named output directory and its failed output must be retained.
+
+## Provenance and status
+
+Architecture and audit design were informed by the user-authorized Claude session (Sonnet 5.6 Medium, as labeled by the service) and Hooshi's model labeled Claude Fable 5.2 in very-deep mode. Their design suggestions were read and critically reviewed; see MODEL_REVIEW.md. The training implementation here was written and tested in Codex. Neither service's advice proves accuracy or patient independence.
+
+Real GPU training, model quality and stress-test results are pending until the Kaggle run completes. No hospital validation or external-site study has been performed. Input support is 2D JPEG/PNG-like files, not DICOM/NIfTI volumes, CT, pathology, all brain diseases, or all MRI sequences. No validated out-of-distribution detector is supplied.
+
+## Inference after training
+
+```bash
+python infer.py image.png --selection BrainMRI_artifacts/selection.json --checkpoint-root BrainMRI_artifacts
+```
+
+Every output requires expert review. All four scores are reported; confidence alone does not detect an unsupported image. This command does not claim that arbitrary brain images can be diagnosed.
+
+After the run, `python report_uncertainty.py --results test_results` adds duplicate-group bootstrap intervals, tumor-to-notumor error counts and a simultaneous one-sided bound across the stress conditions. This is supplementary analysis of unchanged predictions; pHash groups are not verified patients, and a zero-error bootstrap is not proof of zero risk.

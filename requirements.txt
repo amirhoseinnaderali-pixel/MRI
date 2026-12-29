@@ -1,0 +1,9 @@
+timm==1.0.22
+numpy
+pandas
+Pillow
+scipy
+scikit-learn
+kagglehub
+torch>=2.4
+torchvision

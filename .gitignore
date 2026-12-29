@@ -1,0 +1,9 @@
+__pycache__/
+*.pyc
+prepared/
+runs/
+smoke/
+test_results/
+*.pt
+*.zip
+.venv/
