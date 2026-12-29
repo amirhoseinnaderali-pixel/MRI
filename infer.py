@@ -43,11 +43,17 @@ def main():
                 p = (p + model(x.flip(-1)).float().softmax(1)) / 2
         combined += spec["weight"] * p[0].cpu().numpy()
         del model
-    result = dict(research_label=LABELS[int(combined.argmax())],
+    if not np.isfinite(combined).all() or not np.isclose(combined.sum(), 1., atol=1e-5):
+        raise ValueError("Invalid ensemble scores")
+    result = dict(status="expert_review_required",
+                  research_label=LABELS[int(combined.argmax())],
                   scores={label: float(combined[i]) for i, label in enumerate(LABELS)},
                   image_sha256=sha256(args.image),
                   requires_expert_review=True,
                   warning="Research classifier for four labels on 2D MRI benchmark images. Scores are not calibrated clinical probabilities. High confidence does not establish that the image is supported or that disease is absent. No validated out-of-distribution detector, DICOM support, patient diagnosis, or universal brain-disease coverage.")
+    if result["research_label"] == "notumor":
+        result["research_label"] = None
+        result["warning"] = "Tumor cannot be ruled out. " + result["warning"]
     write_json(args.out, result)
     print(json.dumps(result, indent=2))
 

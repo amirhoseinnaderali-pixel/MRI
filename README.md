@@ -47,7 +47,9 @@ python infer.py image.png --selection BrainMRI_artifacts/selection.json --checkp
 
 Every output requires expert review. All four scores are reported; confidence alone does not detect an unsupported image. This command does not claim that arbitrary brain images can be diagnosed.
 
-After the run, `python report_uncertainty.py --results test_results` adds duplicate-group bootstrap intervals, tumor-to-notumor error counts and a simultaneous one-sided bound across the stress conditions. This is supplementary analysis of unchanged predictions; pHash groups are not verified patients, and a zero-error bootstrap is not proof of zero risk.
+After the run, `python report_uncertainty.py --results test_results` checks the same images and labels across all eight conditions. It reports missed tumors per tumor image, false alarms per no-tumor image, image-level confidence bounds and duplicate-group bootstrap intervals. pHash groups are not verified patients. A zero-error bootstrap is not proof of zero risk.
+
+Single-image research inference always requires expert review. When the highest score is for the no-tumor class, `research_label` is null and the output explicitly warns that a tumor cannot be ruled out. The benchmark retains all predictions for error accounting. This display safeguard does not improve measured accuracy.
 # Robust experiment
 
 Run **BrainMRI_Robust.ipynb** with two T4s, internet and the attached Masoud Nickparvar dataset v2. The earlier notebook preserves the original baseline. The new experiment uses ConvNeXt V2 Tiny and EfficientNet V2 S with ImageNet initialization. It applies random resolution reduction and JPEG compression in training. The validation checkpoint maximizes the lower of clean and 96px macro F1. The final choice maximizes the lowest validation accuracy across eight conditions, breaking ties by fewer missed tumors, macro F1 and log loss.
