@@ -35,7 +35,8 @@ def main():
             raise ValueError("Checkpoint hash mismatch")
         model, ck = load_model(path, device)
         cfg = ck["config"]
-        x = transform(cfg["size"], cfg["mean"], cfg["std"])(image).unsqueeze(0).to(device)
+        tf = transform(cfg["size"], cfg["mean"], cfg["std"], robust=cfg.get("robust", False))
+        x = tf(image).unsqueeze(0).to(device)
         with torch.inference_mode(), torch.autocast(device.type, enabled=device.type == "cuda"):
             p = model(x).float().softmax(1)
             if spec["flip"]:

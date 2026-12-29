@@ -48,3 +48,11 @@ python infer.py image.png --selection BrainMRI_artifacts/selection.json --checkp
 Every output requires expert review. All four scores are reported; confidence alone does not detect an unsupported image. This command does not claim that arbitrary brain images can be diagnosed.
 
 After the run, `python report_uncertainty.py --results test_results` adds duplicate-group bootstrap intervals, tumor-to-notumor error counts and a simultaneous one-sided bound across the stress conditions. This is supplementary analysis of unchanged predictions; pHash groups are not verified patients, and a zero-error bootstrap is not proof of zero risk.
+# Robust experiment
+
+Run **BrainMRI_Robust.ipynb** with two T4s, internet and the attached Masoud Nickparvar dataset v2. The earlier notebook preserves the original baseline. The new experiment uses ConvNeXt V2 Tiny and EfficientNet V2 S with ImageNet initialization. It applies random resolution reduction and JPEG compression in training. The validation checkpoint maximizes the lower of clean and 96px macro F1. The final choice maximizes the lowest validation accuracy across eight conditions, breaking ties by fewer missed tumors, macro F1 and log loss.
+
+The audit compares full and foreground hashes on both orientations. It preserves readable source test images, including conflicting labels, and excludes overlapping development groups. Test membership differs from the baseline. Compare only on shared images for paired estimates. The 96px challenge is a known training target. The eight conditions use the same underlying images, and the source test has already been inspected. Independent patient data are required for confirmation.
+
+The older [medicalbench report](https://github.com/amirhoseinnaderali-pixel/medicalbench-v3/blob/main/results/full-run/leaders.csv) shows 97/100 for CvT and 77/80 on the held subset. Its pretrained weights have uncertain training overlap. The [Cheng dataset](https://doi.org/10.6084/m9.figshare.1512427.v5) contributes to the source collection. The other sections below describe the baseline.
+

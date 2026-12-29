@@ -45,6 +45,12 @@ def phash(im):
     return sum(int(v) << i for i, v in enumerate(coefficients > np.median(coefficients)))
 
 
+def foreground(im):
+    gray = im.convert("L")
+    box = gray.point(lambda v: 255 if v > 12 else 0).getbbox()
+    return gray.crop(box) if box else gray
+
+
 def prepare(root, out, patient_map=None, seed=431):
     """Keep the source Testing split; remove development copies of test groups."""
     root, out = Path(root).resolve(), Path(out)
@@ -62,7 +68,7 @@ def prepare(root, out, patient_map=None, seed=431):
         relative = path.relative_to(root).as_posix()
         if path.parent.name.lower() not in LABELS:
             continue
-        if "aug" in path.stem.lower():
+        if "aug" in path.stem.lower() and "testing" not in [part.lower() for part in path.parts]:
             excluded.append(dict(image_path=relative, reason="named_augmentation"))
             continue
         parts = [p.lower() for p in path.relative_to(root).parts]
@@ -75,7 +81,9 @@ def prepare(root, out, patient_map=None, seed=431):
                 if min(im.size) < 32:
                     raise ValueError("Image smaller than 32 pixels")
                 pixels = hashlib.sha256(str(im.size).encode() + im.tobytes()).hexdigest()
-                hashes = (phash(im), phash(ImageOps.mirror(im)))
+                core = foreground(im)
+                hashes = (phash(im), phash(ImageOps.mirror(im)),
+                          phash(core), phash(ImageOps.mirror(core)))
                 width, height = im.size
         except Exception as error:
             excluded.append(dict(image_path=relative, reason="unreadable:" + type(error).__name__))
@@ -84,7 +92,7 @@ def prepare(root, out, patient_map=None, seed=431):
             raise ValueError(f"Missing patient ID: {relative}")
         records.append(dict(image_path=relative, label=path.parent.name.lower(), original_split=original_split,
                             pixel_sha256=pixels, file_sha256=sha256(path), width=width, height=height,
-                            patient_id=patient_ids.get(relative, ""), phash=hashes[0], mirror_phash=hashes[1]))
+                            patient_id=patient_ids.get(relative, ""), phash=hashes[0], mirror_phash=hashes[1], core_hash=hashes[2], mirror_core_hash=hashes[3]))
     if not records:
         raise ValueError("No supported labeled images found")
     parent = list(range(len(records)))
@@ -102,6 +110,9 @@ def prepare(root, out, patient_map=None, seed=431):
 
     exact, patients, buckets, pairs = {}, {}, {}, []
     # Five disjoint pHash bands: <=4 changed bits must leave at least one band identical.
+    def fingerprints(row):
+        return {row[k] for k in ("phash", "mirror_phash", "core_hash", "mirror_core_hash")}
+
     for i, row in enumerate(records):
         key = row["pixel_sha256"]
         if key in exact:
@@ -113,18 +124,19 @@ def prepare(root, out, patient_map=None, seed=431):
                 union(i, patients[p])
             patients.setdefault(p, i)
         candidates = set()
-        for value in (row["phash"], row["mirror_phash"]):
+        for value in fingerprints(row):
             for band in range(5):
                 candidates.update(buckets.get((band, (value >> (band * 13)) & 8191), []))
+        current = fingerprints(row)
         for j in sorted(candidates):
             other = records[j]
-            distance = min((a ^ b).bit_count() for a in (row["phash"], row["mirror_phash"])
-                           for b in (other["phash"], other["mirror_phash"]))
+            distance = min((a ^ b).bit_count() for a in current
+                           for b in fingerprints(other))
             if distance <= 4:
                 union(i, j)
                 pairs.append(dict(image_a=other["image_path"], image_b=row["image_path"], distance=distance,
                                   cross_source_split=other["original_split"] != row["original_split"]))
-        for value in (row["phash"], row["mirror_phash"]):
+        for value in fingerprints(row):
             for band in range(5):
                 buckets.setdefault((band, (value >> (band * 13)) & 8191), []).append(i)
     df = pd.DataFrame(records)
@@ -136,11 +148,11 @@ def prepare(root, out, patient_map=None, seed=431):
     # Prefer the source Testing copy for exact duplicates.
     for _, row in df.sort_values("original_split", ascending=False).iterrows():
         reason = None
-        if row.group in conflicts:
+        if row.original_split != "test" and row.group in conflicts:
             reason = "group_with_conflicting_labels"
         elif row.original_split != "test" and row.group in test_groups:
             reason = "development_overlap_with_source_test"
-        elif row.pixel_sha256 in seen_pixels:
+        elif row.original_split != "test" and row.pixel_sha256 in seen_pixels:
             reason = "exact_duplicate"
         if reason:
             excluded.append(dict(image_path=row.image_path, reason=reason))
@@ -186,9 +198,13 @@ def padded_rgb(im):
     return ImageOps.pad(im.convert("RGB"), (max(im.size), max(im.size)), color=0)
 
 
-def transform(size, mean, std, train=False):
+def cropped_rgb(im):
+    return padded_rgb(foreground(im))
+
+
+def transform(size, mean, std, train=False, robust=False):
     from torchvision import transforms as T
-    ops = [T.Lambda(padded_rgb), T.Resize((size, size), antialias=True)]
+    ops = [T.Lambda(cropped_rgb if robust else padded_rgb), T.Resize((size, size), antialias=True)]
     if train:
         ops += [T.RandomHorizontalFlip(), T.RandomAffine(10, translate=(.04, .04), scale=(.92, 1.08)),
                 T.ColorJitter(brightness=.15, contrast=.2), T.RandomApply([T.GaussianBlur(3, (.1, .8))], p=.15)]
@@ -221,6 +237,15 @@ def corrupt(im, condition, key):
     return im
 
 
+def degrade(im):
+    if random.random() < .4:
+        size = random.randint(80, 176)
+        im = im.resize((size, size), Image.Resampling.BILINEAR).resize(im.size, Image.Resampling.BILINEAR)
+    if random.random() < .2:
+        im = corrupt(im, "jpeg", "")
+    return im
+
+
 class MRIDataset:
     def __init__(self, rows, root, tf, condition="clean"):
         self.rows, self.root, self.tf, self.condition = rows.reset_index(drop=True), Path(root), tf, condition
@@ -232,7 +257,11 @@ class MRIDataset:
         row = self.rows.iloc[index]
         with Image.open(self.root / row.image_path) as source:
             im = ImageOps.exif_transpose(source).convert("RGB")
-        return self.tf(corrupt(im, self.condition, row.image_path)), LABELS.index(row.label)
+        if self.condition == "augmented":
+            im = degrade(im)
+        else:
+            im = corrupt(im, self.condition, row.image_path)
+        return self.tf(im), LABELS.index(row.label)
 
 
 def loader(rows, root, cfg, train=False, batch=32, workers=2, condition="clean"):
@@ -240,7 +269,9 @@ def loader(rows, root, cfg, train=False, batch=32, workers=2, condition="clean")
     # CPU fallback avoids platform-specific multiprocessing startup/teardown hangs.
     if not torch.cuda.is_available():
         workers = 0
-    ds = MRIDataset(rows, root, transform(cfg["size"], cfg["mean"], cfg["std"], train), condition)
+    robust = cfg.get("robust", False)
+    tf = transform(cfg["size"], cfg["mean"], cfg["std"], train, robust)
+    ds = MRIDataset(rows, root, tf, "augmented" if train and robust else condition)
     return torch.utils.data.DataLoader(ds, batch_size=batch, shuffle=train, num_workers=workers,
                                        pin_memory=torch.cuda.is_available(), persistent_workers=workers > 0)
 
@@ -269,9 +300,12 @@ def train(args):
     resume = torch.load(args.resume, map_location="cpu", weights_only=True) if args.resume else None
     model = timm.create_model(args.model, pretrained=not (args.no_pretrained or resume), num_classes=4, drop_path_rate=.1)
     cfg = timm.data.resolve_model_data_config(model)
-    cfg = dict(size=args.size, mean=list(cfg["mean"]), std=list(cfg["std"]))
+    cfg = dict(robust=args.robust, size=args.size, mean=list(cfg["mean"]), std=list(cfg["std"]))
     model.to(device)
-    optimizer = torch.optim.AdamW(model.parameters(), lr=args.lr, weight_decay=.03)
+    decay = [p for p in model.parameters() if p.ndim > 1]
+    no_decay = [p for p in model.parameters() if p.ndim <= 1]
+    optimizer = torch.optim.AdamW([dict(params=decay), dict(params=no_decay, weight_decay=0.)],
+                                  lr=args.lr, weight_decay=.03)
     scaler = torch.amp.GradScaler("cuda", enabled=device.type == "cuda")
     best, start, stale = -1., 0, 0
     if resume:
@@ -285,6 +319,7 @@ def train(args):
         start, best, stale = resume["epoch"] + 1, resume["best"], resume["stale"]
     train_loader = loader(data["train"], args.root, cfg, True, args.batch, args.workers)
     val_loader = loader(data["val"], args.root, cfg, False, args.batch, args.workers)
+    low_loader = loader(data["val"], args.root, cfg, batch=args.batch, condition="low_resolution") if args.robust else None
     criterion = torch.nn.CrossEntropyLoss(label_smoothing=.02)
     for epoch in range(start, args.epochs):
         seed_all(args.seed + epoch)
@@ -312,10 +347,15 @@ def train(args):
         probabilities = predict_model(model, val_loader, device)
         truth = data["val"].label.map(LABELS.index).to_numpy()
         f1 = float(f1_score(truth, probabilities.argmax(1), average="macro"))
-        improved = f1 > best
-        best, stale = (f1, 0) if improved else (best, stale + 1)
+        low_f1 = f1
+        if low_loader is not None:
+            low = predict_model(model, low_loader, device)
+            low_f1 = float(f1_score(truth, low.argmax(1), average="macro"))
+        score = min(f1, low_f1)
+        improved = score > best
+        best, stale = (score, 0) if improved else (best, stale + 1)
         log = dict(epoch=epoch + 1, train_loss=total_loss / count, train_accuracy=correct / count,
-                   val_accuracy=float(accuracy_score(truth, probabilities.argmax(1))), val_macro_f1=f1, lr=lr)
+                   val_accuracy=float(accuracy_score(truth, probabilities.argmax(1))), val_macro_f1=f1, val_low_macro_f1=low_f1, lr=lr)
         with (out / "history.jsonl").open("a") as stream:
             stream.write(json.dumps(log) + "\n")
         print(json.dumps(log), flush=True)
@@ -328,7 +368,7 @@ def train(args):
             atomic_checkpoint(out / "best.pt", checkpoint)
         if epoch >= 9 and stale >= 7:
             break
-    write_json(out / "complete.json", dict(best_val_macro_f1=best, smoke=args.smoke))
+    write_json(out / "complete.json", dict(best_min_val_macro_f1=best, smoke=args.smoke))
 
 
 def predict_model(model, batches, device, flip=False):
@@ -364,13 +404,16 @@ def select(args):
     rows = df.loc[df.split == "val"]
     truth = rows.label.map(LABELS.index).to_numpy()
     predictions, specifications = {}, {}
+    conditions = CONDITIONS if args.robust else ["clean"]
     for i, file in enumerate(args.checkpoints):
         model, ck = load_model(file, device)
         if ck["manifest_sha256"] != sha256(args.manifest):
             raise ValueError("Checkpoint manifest mismatch")
         for flip in (False, True):
             key = f"model{i}_" + ("flip" if flip else "original")
-            predictions[key] = predict_model(model, loader(rows, args.root, ck["config"]), device, flip)
+            predictions[key] = np.stack([
+                predict_model(model, loader(rows, args.root, ck["config"], condition=condition), device, flip)
+                for condition in conditions])
             specifications[key] = [dict(checkpoint=str(Path(file).resolve()), sha256=sha256(file), flip=flip, weight=1.)]
         del model
         if device.type == "cuda":
@@ -381,10 +424,23 @@ def select(args):
             keys = [f"model{i}_{suffix}" for i in range(len(args.checkpoints))]
             predictions["ensemble_" + suffix] = np.mean([predictions[k] for k in keys], axis=0)
             specifications["ensemble_" + suffix] = [dict(specifications[k][0], weight=1 / len(keys)) for k in keys]
-    scores = {k: dict(macro_f1=float(f1_score(truth, p.argmax(1), average="macro")),
-                      accuracy=float(accuracy_score(truth, p.argmax(1))), loss=float(log_loss(truth, p, labels=range(4))))
-              for k, p in predictions.items()}
-    winner = max(scores, key=lambda k: (scores[k]["macro_f1"], -scores[k]["loss"]))
+    scores = {}
+    for key, all_probs in predictions.items():
+        by_condition = {}
+        for condition, probs in zip(conditions, all_probs):
+            predicted = probs.argmax(1)
+            by_condition[condition] = dict(
+                accuracy=float(accuracy_score(truth, predicted)),
+                macro_f1=float(f1_score(truth, predicted, average="macro")),
+                missed_tumors=int(((truth != 3) & (predicted == 3)).sum()),
+                loss=float(log_loss(truth, probs, labels=range(4))))
+        scores[key] = dict(conditions=by_condition,
+                           worst_accuracy=min(m["accuracy"] for m in by_condition.values()),
+                           worst_missed=max(m["missed_tumors"] for m in by_condition.values()),
+                           macro_f1=min(m["macro_f1"] for m in by_condition.values()),
+                           loss=float(np.mean([m["loss"] for m in by_condition.values()])))
+    winner = max(scores, key=lambda k: (scores[k]["worst_accuracy"], -scores[k]["worst_missed"],
+                                        scores[k]["macro_f1"], -scores[k]["loss"]))
     write_json(args.out, dict(selected=winner, members=specifications[winner], validation=scores,
                              labels=LABELS, manifest_sha256=sha256(args.manifest),
                              conditions=CONDITIONS, purpose="Research only; frozen before this run's test scoring"))
@@ -441,6 +497,8 @@ def test(args):
     report = {}
     for condition, probabilities in sums.items():
         report[condition] = metrics(truth, probabilities)
+        report[condition]["missed_tumors"] = int(((truth != 3) & (probabilities.argmax(1) == 3)).sum())
+        report[condition]["target_98"] = report[condition]["accuracy"] >= .98
         result = rows[["image_path", "label", "group"]].copy()
         result["prediction"] = [LABELS[i] for i in probabilities.argmax(1)]
         for i, name in enumerate(LABELS):
@@ -471,10 +529,12 @@ def main():
     fitting.add_argument("--workers", type=int, default=2)
     fitting.add_argument("--lr", type=float, default=1e-4)
     fitting.add_argument("--resume")
+    fitting.add_argument("--robust", action="store_true")
     fitting.add_argument("--smoke", action="store_true")
     fitting.add_argument("--no-pretrained", action="store_true")
     fitting.add_argument("--allow-cpu", action="store_true")
     selection = sub.add_parser("select")
+    selection.add_argument("--robust", action="store_true")
     selection.add_argument("--root", required=True)
     selection.add_argument("--manifest", default="prepared/manifest.csv")
     selection.add_argument("--checkpoints", nargs="+", required=True)

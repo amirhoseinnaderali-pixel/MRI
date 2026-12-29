@@ -23,6 +23,7 @@ class ProtocolTests(unittest.TestCase):
                         Image.fromarray(rng.integers(0, 256, (64, 64), dtype=np.uint8)).save(target / f"{i}.png")
             test_image = root / "Testing" / "glioma" / "0.png"
             with Image.open(test_image) as im:
+                ImageOps.expand(im, border=24).save(root / "Training" / "glioma" / "border.png")
                 im.save(root / "Training" / "glioma" / "leaked.png")
                 ImageOps.mirror(im).save(root / "Training" / "glioma" / "flipped.png")
                 im.save(root / "Training" / "glioma" / "aug_copy.png")
@@ -38,7 +39,8 @@ class ProtocolTests(unittest.TestCase):
             self.assertEqual(frame.groupby("group").split.nunique().max(), 1)
             self.assertEqual(frame.pixel_sha256.nunique(), len(frame))
             self.assertEqual(sum(frame.split == "test"), 32)
-            self.assertEqual(len(frame) + len(excluded), 136)
+            self.assertEqual(len(frame) + len(excluded), 137)
+            self.assertIn("Training/glioma/border.png", set(excluded.image_path))
             mapping = frame[["image_path"]].copy()
             mapping["patient_id"] = [f"p{i}" for i in range(len(mapping))]
             # Cover excluded images too, as prepare requires complete mapping before audit.
