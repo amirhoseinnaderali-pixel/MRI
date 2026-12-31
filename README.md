@@ -6,6 +6,22 @@ Four-class **2D MRI** classification: glioma, meningioma, pituitary, notumor.
 Research only. This does not diagnose arbitrary brain images or rule out disease.
 The <1% error target is an experimental objective, not a measured result or guarantee.
 
+## Latest experiment · MRI07
+
+[Source modules](experiments/mri07/src/) · [Kaggle notebook](experiments/mri07/MRI07.ipynb) · [Reported results and limitations](experiments/mri07/README.md) · [Operating points](experiments/mri07/results.csv) · [Robustness](experiments/mri07/robustness.csv)
+
+The five Python files in `experiments/mri07/src/` were extracted from the archived notebook at `fbebb475`, including the corrected OS import in the model module. The notebook writes its own embedded copies. Run the scripts directly to test edits in `src/`.
+
+For a quick run in a configured two-GPU Kaggle environment, start at the repository root with the dependencies listed in the notebook installed.
+
+```bash
+python experiments/mri07/src/mri07_run.py --mode quick --stage all \
+  --out /kaggle/working/MRI07_quick --cache /kaggle/working/MRI07_cache \
+  --weights /kaggle/working/MRI07_weights --devices 0,1 --batch 24 --workers 2
+```
+
+The archived run reported 97.81% four-class accuracy on 1,504 internal images and 93.87% on 2,626 external images. Patient independence remains unverified, and external cohort coverage is incomplete. These exploratory results do not establish clinical safety.
+
 ## Protocol
 
 - Source: [Brain Tumor MRI Dataset](https://www.kaggle.com/datasets/masoudnickparvar/brain-tumor-mri-dataset), **Masoud Nickparvar**, pinned version **2**, 7,200 images as listed on its data card. License: [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/). Images combine Figshare, SARTAJ and Br35H; this project performs grayscale/padding/resizing, duplicate screening and the documented augmentation. No source images or private patient data are redistributed in this repository. Attribution and version are saved in each run.
